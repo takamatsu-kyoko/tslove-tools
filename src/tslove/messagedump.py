@@ -1,6 +1,8 @@
 """T's LOVEのメッセージを一括してダウンロードするプログラム"""
 
 import argparse
+import datetime
+import json
 import os
 import re
 import sys
@@ -50,6 +52,7 @@ class MessageDumpApp(DumpApp):
     def __init__(self) -> None:
         super().__init__()
         self._config = self._setup_config()
+        self._message_info: dict = {}
 
     @staticmethod
     def _setup_config() -> Config:
@@ -109,28 +112,83 @@ class MessageDumpApp(DumpApp):
             anchor.attrs.pop('rel', None)
             anchor.attrs.pop('target', None)
 
+    def _load_message_info(self) -> None:
+        """メッセージ情報ファイルを読み込みます"""
+        message_info_path = os.path.join(self._config.output_path['tools'], 'message_info.json')
+
+        def convert_datetime(dct):
+            if 'date' in dct and isinstance(dct['date'], str):
+                dct['date'] = datetime.datetime.strptime(dct['date'], '%Y-%m-%d %H:%M:%S')
+            return dct
+
+        if os.path.exists(message_info_path):
+            try:
+                with open(message_info_path, 'r', encoding='utf-8') as file:
+                    self._message_info = json.load(file, object_hook=convert_datetime)
+            except OSError as err:
+                print('Can not load message info {}. {}'.format(message_info_path, err))
+                raise
+        else:
+            self._message_info = {}
+
+    def _save_message_info(self) -> None:
+        """メッセージ情報ファイルを保存します"""
+        message_info_path = os.path.join(self._config.output_path['tools'], 'message_info.json')
+        try:
+            with open(message_info_path, 'w', encoding='utf-8') as file:
+                json.dump(self._message_info, file, ensure_ascii=False, indent=2, default=str)
+        except OSError as err:
+            print('Can not save message info {}. {}'.format(message_info_path, err))
+            raise
+
+    @staticmethod
+    def _get_message_info(message_page: MessagePage, box: str, message_id: str) -> dict:
+        """メッセージページから保存用の情報を生成します"""
+        return {
+            'box': box,
+            'subject': message_page.subject,
+            'date': message_page.date,
+            'member_id': message_page.member_id,
+            'member_name': message_page.member_name,
+            'prev_message_id': message_page.prev_message_id,
+            'message_id': message_id,
+        }
+
     def _dump_all(self) -> None:
         """受信箱と送信箱のメッセージをそれぞれ巡回して保存します"""
-        total = 0
+        print('Load message_info file', end='.....', flush=True)
+        self._load_message_info()
+        print('done.')
+
+        processed = set()
         interval = 0  # 初回のダンプではインターバルを取らない
         without_retry = 0
         for box in ('inbox', 'outbox'):
             try:
                 message_id = self._first_message_id(box)
-                processed = set()
 
                 while message_id:
                     if message_id in processed:
-                        print('Message navigation loop detected at id {}.'.format(message_id))
+                        print('Duplicate message id detected at id {}.'.format(message_id))
                         break
-                    processed.add(message_id)
 
                     filename = os.path.join(self._config.output_path['base'], '{}.html'.format(message_id))
                     if os.path.exists(filename):
-                        with open(filename, 'r', encoding='utf-8') as file:
-                            message_page = MessagePage()
-                            message_page.append(file.read())
-                        source = 'local'
+                        if message_id in self._message_info:
+                            message_info = self._message_info[message_id]
+                            if message_info['box'] != box:
+                                raise ValueError(
+                                    'Message id {} exists in both {} and {}.'.format(
+                                        message_id, message_info['box'], box
+                                    )
+                                )
+                            source = 'message_info'
+                        else:
+                            with open(filename, 'r', encoding='utf-8') as file:
+                                message_page = MessagePage()
+                                message_page.append(file.read())
+                            source = 'local'
+                            message_info = self._get_message_info(message_page, box, message_id)
                     else:
                         time.sleep(interval)
                         if interval < self.INTERVAL_SHORT:
@@ -153,14 +211,25 @@ class MessageDumpApp(DumpApp):
                             interval = self.INTERVAL_LONG
 
                         self._save_page(message_page, filename)
+                        message_info = self._get_message_info(message_page, box, message_id)
 
-                    print('message id {} processed. ({})'.format(message_id, source))
-                    total += 1
-                    message_id = message_page.prev_message_id
+                    self._message_info[message_id] = message_info
+                    print(
+                        'message id {} ({}:{}) processed. ({})'.format(
+                            message_id, message_info['date'].strftime('%Y-%m-%d'), message_info['subject'], source
+                        )
+                    )
+                    processed.add(message_id)
+                    message_id = message_info['prev_message_id']
             except KeyboardInterrupt:
                 print('abort loop.')
                 break
-        print('done. Total {} messages.'.format(total))
+
+        try:
+            self._save_message_info()
+        except OSError:
+            pass
+        print('done. Total {} messages.'.format(len(processed)))
 
     def run(self) -> int:
         """アプリケーション処理本体"""
