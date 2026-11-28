@@ -83,15 +83,15 @@ class MessageDumpApp(DumpApp):
         query = cls._query(href)
         return query.get('a') == MessagePage.MESSAGE_ACTION and cls.MESSAGE_ID_KEY in query
 
-    def _first_message_id(self) -> str:
-        """受信箱から最新メッセージIDを取得します"""
-        page = Page.fetch_from_web(self.LIST_ACTION, param={'box': 'inbox'})
+    def _first_message_id(self, box: str) -> Optional[str]:
+        """指定されたボックスから最新メッセージIDを取得します"""
+        page = Page.fetch_from_web(self.LIST_ACTION, param={'box': box})
         soup = BeautifulSoup(page[0], 'html.parser')
         for link in soup.find_all('a', href=True):
             href = link['href']
             if self._message_href(href):
                 return self._query(href)[self.MESSAGE_ID_KEY]
-        raise ValueError('Message link not found in inbox.')
+        return None
 
     def _fix_app_links(self, soup: BeautifulSoup) -> None:
         """メッセージリストとメッセージ詳細へのリンクをローカルに合わせます"""
@@ -108,58 +108,58 @@ class MessageDumpApp(DumpApp):
             anchor.attrs.pop('rel', None)
             anchor.attrs.pop('target', None)
 
-    def _dump_all(self) -> int:
-        """最新メッセージから「前を表示」リンクをたどって保存します"""
-        message_id: Optional[str] = self._first_message_id()
-        processed = set()
-        count = 0
+    def _dump_all(self) -> None:
+        """受信箱と送信箱のメッセージをそれぞれ巡回して保存します"""
+        total = 0
         interval = 0  # 初回のダンプではインターバルを取らない
         without_retry = 0
-
-        while message_id:
+        for box in ('inbox', 'outbox'):
             try:
-                if message_id in processed:
-                    print('Message navigation loop detected at id {}.'.format(message_id))
-                    break
-                processed.add(message_id)
+                message_id = self._first_message_id(box)
+                processed = set()
 
-                filename = os.path.join(self._config.output_path['base'], '{}.html'.format(message_id))
-                if os.path.exists(filename):
-                    with open(filename, 'r', encoding='utf-8') as file:
-                        message_page = MessagePage()
-                        message_page.append(file.read())
-                    source = 'local'
-                else:
-                    time.sleep(interval)
-                    if interval < self.INTERVAL_SHORT:
-                        interval = self.INTERVAL_LONG
+                while message_id:
+                    if message_id in processed:
+                        print('Message navigation loop detected at id {}.'.format(message_id))
+                        break
+                    processed.add(message_id)
 
-                    retry_count = self._web.total_retries
-                    message_page = MessagePage.fetch_from_web(message_id)
-                    source = 'remote'
-
-                    if self._web.total_retries == retry_count:
-                        without_retry += 1
+                    filename = os.path.join(self._config.output_path['base'], '{}.html'.format(message_id))
+                    if os.path.exists(filename):
+                        with open(filename, 'r', encoding='utf-8') as file:
+                            message_page = MessagePage()
+                            message_page.append(file.read())
+                        source = 'local'
                     else:
-                        without_retry = 0
+                        time.sleep(interval)
+                        if interval < self.INTERVAL_SHORT:
+                            interval = self.INTERVAL_LONG
 
-                    if interval != self.INTERVAL_SHORT and without_retry > self.INTERVAL_CHANGE_TIMING:
-                        print('Interval changes to {} sec.'.format(self.INTERVAL_SHORT))
-                        interval = self.INTERVAL_SHORT
-                    if interval != self.INTERVAL_LONG and without_retry <= self.INTERVAL_CHANGE_TIMING:
-                        print('Interval changes to {} sec.'.format(self.INTERVAL_LONG))
-                        interval = self.INTERVAL_LONG
+                        retry_count = self._web.total_retries
+                        message_page = MessagePage.fetch_from_web(message_id)
+                        source = 'remote'
 
-                self._save_page(message_page, filename)
+                        if self._web.total_retries == retry_count:
+                            without_retry += 1
+                        else:
+                            without_retry = 0
 
-                print('message id {} processed. ({})'.format(message_id, source))
-                count += 1
-                message_id = message_page.prev_message_id
+                        if interval != self.INTERVAL_SHORT and without_retry > self.INTERVAL_CHANGE_TIMING:
+                            print('Interval changes to {} sec.'.format(self.INTERVAL_SHORT))
+                            interval = self.INTERVAL_SHORT
+                        if interval != self.INTERVAL_LONG and without_retry <= self.INTERVAL_CHANGE_TIMING:
+                            print('Interval changes to {} sec.'.format(self.INTERVAL_LONG))
+                            interval = self.INTERVAL_LONG
+
+                        self._save_page(message_page, filename)
+
+                    print('message id {} processed. ({})'.format(message_id, source))
+                    total += 1
+                    message_id = message_page.prev_message_id
             except KeyboardInterrupt:
                 print('abort loop.')
                 break
-
-        return count
+        print('done. Total {} messages.'.format(total))
 
     def run(self) -> int:
         """アプリケーション処理本体"""
@@ -172,11 +172,10 @@ class MessageDumpApp(DumpApp):
         try:
             self._prepare_directories()
             self._dump_stylesheet()
-            count = self._dump_all()
+            self._dump_all()
         except (WebAccessError, OSError, ValueError, StopIteration) as err:
             print('Can not dump messages. {}'.format(err))
             return 1
-        print('done. Total {} messages.'.format(count))
         return 0
 
 
