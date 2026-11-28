@@ -7,7 +7,7 @@ import sys
 import time
 from dataclasses import dataclass
 from typing import Optional, TypedDict
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from bs4 import BeautifulSoup  # type: ignore
 
@@ -97,7 +97,8 @@ class MessageDumpApp(DumpApp):
         """メッセージリストとメッセージ詳細へのリンクをローカルに合わせます"""
         message_list_links = soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=page_h_message_box.*'))
         for anchor in message_list_links:
-            anchor['href'] = './index.html'
+            box = self._query(anchor['href']).get('box')
+            anchor['href'] = './index.html' + ('?' + urlencode({'box': box}) if box else '')
             anchor.attrs.pop('rel', None)
             anchor.attrs.pop('target', None)
 

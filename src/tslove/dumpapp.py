@@ -170,7 +170,7 @@ class DumpApp:  # pylint: disable=R0903
         self._fix_app_links(soup)
 
         for anchor in soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=.+')):
-            anchor['href'] = '#'
+            anchor['href'] = '#' + anchor['href']
             anchor.attrs.pop('rel', None)
             anchor.attrs.pop('target', None)
 
