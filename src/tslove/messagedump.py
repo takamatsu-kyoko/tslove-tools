@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -20,6 +21,10 @@ class OutputPath(TypedDict):
     """ダンプの出力先"""
 
     base: str
+    stylesheet: str
+    image: str
+    script: str
+    tools: str
 
 
 @dataclass
@@ -38,6 +43,7 @@ class MessageDumpApp(DumpApp):
     INTERVAL = 10
     LIST_ACTION = 'page_h_message_box'
     MESSAGE_ID_KEY = 'target_c_message_id'
+    MESSAGE_ID_PATTERN = re.compile(r'\./\?m=pc&a=page_h_message&target_c_message_id=(?P<id>[0-9]+)')
 
     def __init__(self) -> None:
         super().__init__()
@@ -52,8 +58,15 @@ class MessageDumpApp(DumpApp):
         parser.add_argument('--echo-password', help='display password on screen(DANGER)', action='store_true')
         parser.add_argument('--show-session-id', help='for debug', action='store_true')
         args = parser.parse_args()
+        base = os.path.join(args.output)
         return Config(
-            output_path={'base': os.path.join(args.output)},
+            output_path={
+                'base': base,
+                'stylesheet': os.path.join(base, 'stylesheet'),
+                'image': os.path.join(base, 'images'),
+                'script': os.path.join(base, 'scripts'),
+                'tools': os.path.join(base, 'tslove-tools'),
+            },
             echo_password=args.echo_password,
             show_session_id=args.show_session_id,
         )
@@ -78,9 +91,23 @@ class MessageDumpApp(DumpApp):
                 return self._query(href)[self.MESSAGE_ID_KEY]
         raise ValueError('Message link not found in inbox.')
 
+    def _fix_app_links(self, soup: BeautifulSoup) -> None:
+        """メッセージリストとメッセージ詳細へのリンクをローカルに合わせます"""
+        message_list_links = soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=page_h_message_box.*'))
+        for anchor in message_list_links:
+            anchor['href'] = './index.html'
+            anchor.attrs.pop('rel', None)
+            anchor.attrs.pop('target', None)
+
+        message_links = soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=page_h_message&.*'))
+        for anchor in message_links:
+            result = self.MESSAGE_ID_PATTERN.match(anchor['href'])
+            anchor['href'] = './{}.html'.format(result.group('id')) if result else '#'
+            anchor.attrs.pop('rel', None)
+            anchor.attrs.pop('target', None)
+
     def _dump_all(self) -> int:
         """最新メッセージから「前を表示」リンクをたどって保存します"""
-        os.makedirs(self._config.output_path['base'], exist_ok=True)
         message_id: Optional[str] = self._first_message_id()
         processed = set()
         count = 0
@@ -99,10 +126,10 @@ class MessageDumpApp(DumpApp):
                 source = 'local'
             else:
                 message_page = MessagePage.fetch_from_web(message_id)
-                with open(filename, 'w', encoding='utf-8') as file:
-                    file.write(BeautifulSoup(message_page[0], 'html.parser').prettify(formatter='html'))
                 source = 'remote'
                 time.sleep(self.INTERVAL)
+
+            self._save_page(message_page, filename)
 
             print('message id {} processed. ({})'.format(message_id, source))
             count += 1
@@ -119,6 +146,8 @@ class MessageDumpApp(DumpApp):
 
         print('\nLogin success.')
         try:
+            self._prepare_directories()
+            self._dump_stylesheet()
             count = self._dump_all()
         except (WebAccessError, OSError, ValueError, StopIteration) as err:
             print('Can not dump messages. {}'.format(err))

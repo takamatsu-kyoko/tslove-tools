@@ -5,8 +5,12 @@ import getpass
 import json
 import os
 import re
-from typing import Any, List, Tuple
+from typing import Any, List, Set, Tuple
 
+from bs4 import BeautifulSoup  # type: ignore
+from PIL import Image  # type: ignore
+
+from tslove.core.page import Page
 from tslove.core.web import TsLoveWeb
 from tslove.core.exception import WebAccessError
 
@@ -100,6 +104,116 @@ class DumpApp:  # pylint: disable=R0903
             image = self._web.get_image(src_path)
 
         image.save(dst_path)
+
+    def _create_image_path_list(self, src_paths: Set[str]) -> List[Tuple[str, str]]:
+        """ページ画像の取得元・保存先のリストを作成します"""
+        output_path = self._config.output_path['image']
+        path_list = []
+        for src_path in src_paths:
+            if '://' in src_path or src_path.startswith('./images/'):
+                continue
+            dst_path = os.path.join(output_path, self._find_filename_from_src_path(src_path))
+            path_list.append((src_path, dst_path))
+        return path_list
+
+    def _dump_page_assets(self, page: Page) -> None:
+        """ページが参照する画像とスクリプトを保存します"""
+        for src, dst in self._create_image_path_list(page.image_paths):
+            try:
+                self._dump_image(src, dst)
+            except (WebAccessError, OSError, ValueError) as err:
+                print('Can not dump image {} -> {}. {}'.format(src, dst, err))
+        self._fetch_scripts(page.script_paths)
+
+    def _remove_script(self, soup: BeautifulSoup) -> None:
+        """ページから実行時に不要なスクリプトを除去します"""
+        for script_tag in soup.find_all('script'):
+            if script_tag.has_attr('src'):
+                src = script_tag['src']
+                if (
+                    src.startswith('./js/prototype.js')
+                    or src.startswith('./js/Selection.js')
+                    or src.startswith('https://www.googletagmanager.com/')
+                    or src == './js/comment.js'
+                ):
+                    script_tag.decompose()
+            elif not script_tag.string or 'url2cmd' not in script_tag.string:
+                script_tag.decompose()
+
+        for anchor in soup.find_all('a', onclick=True):
+            anchor.decompose()
+
+    @staticmethod
+    def _remove_form_items(soup: BeautifulSoup) -> None:
+        """ページからフォームの操作部品を除去します"""
+        comment_form = soup.find('div', id='commentForm')
+        if comment_form:
+            comment_form.decompose()
+
+        for operation in soup.find_all('div', class_='operation'):
+            operation.decompose()
+
+        for form in soup.find_all('form'):
+            form.unwrap()
+
+        for input_tag in soup.find_all('input'):
+            input_tag.decompose()
+
+    def _fix_link(self, soup: BeautifulSoup) -> None:
+        """ページ内のリンクをローカル保存先に合わせて修正します"""
+        stylesheet = soup.find('link', rel='stylesheet')
+        if stylesheet:
+            stylesheet['href'] = './stylesheet/tslove.css'
+
+        for anchor in soup.find_all('a', href='./'):
+            anchor['href'] = './index.html'
+            anchor.attrs.pop('rel', None)
+            anchor.attrs.pop('target', None)
+
+        self._fix_app_links(soup)
+
+        for anchor in soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=.+')):
+            anchor['href'] = '#'
+            anchor.attrs.pop('rel', None)
+            anchor.attrs.pop('target', None)
+
+        for anchor in soup.find_all('a', href=re.compile(r'^(\./)?img\.php.+')):
+            anchor['href'] = './images/' + self._find_filename_from_src_path(anchor['href'])
+
+        for image_tag in soup.find_all('img'):
+            src = image_tag.get('src', '')
+            local_path = './images/' + self._find_filename_from_src_path(src)
+            if 'w=120&h=120' in src:
+                target_file = os.path.join(self._config.output_path['base'], local_path)
+                if os.path.exists(target_file):
+                    image = Image.open(target_file)
+                    if image.size[0] == image.size[1]:
+                        image_tag['width'] = 120
+                        image_tag['height'] = 120
+                    elif image.size[0] > image.size[1]:
+                        image_tag['width'] = 120
+                    else:
+                        image_tag['height'] = 120
+                else:
+                    image_tag['width'] = 120
+                    image_tag['height'] = 120
+            image_tag['src'] = local_path
+
+        for script_tag in soup.find_all('script', src=True):
+            script_tag['src'] = 'scripts/' + os.path.basename(script_tag['src'])
+
+    def _fix_app_links(self, soup: BeautifulSoup) -> None:
+        """アプリケーション固有のリンクを修正します"""
+
+    def _save_page(self, page: Page, file_name: str) -> None:
+        """関連ファイルを保存し、ページをローカル表示用に整形して保存します"""
+        self._dump_page_assets(page)
+        soup = BeautifulSoup(page[0], 'html.parser')
+        self._remove_script(soup)
+        self._remove_form_items(soup)
+        self._fix_link(soup)
+        with open(file_name, 'w', encoding='utf-8') as file:
+            file.write(soup.prettify(formatter='html'))
 
     @staticmethod
     def _find_filename_from_src_path(path: str) -> str:
