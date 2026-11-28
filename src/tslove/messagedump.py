@@ -40,7 +40,9 @@ class Config:
 class MessageDumpApp(DumpApp):
     """messagedump のアプリケーションクラス"""
 
-    INTERVAL = 10
+    INTERVAL_SHORT = 10
+    INTERVAL_LONG = 20
+    INTERVAL_CHANGE_TIMING = 5
     LIST_ACTION = 'page_h_message_box'
     MESSAGE_ID_KEY = 'target_c_message_id'
     MESSAGE_ID_PATTERN = re.compile(r'\./\?m=pc&a=page_h_message&target_c_message_id=(?P<id>[0-9]+)')
@@ -111,29 +113,51 @@ class MessageDumpApp(DumpApp):
         message_id: Optional[str] = self._first_message_id()
         processed = set()
         count = 0
+        interval = 0  # 初回のダンプではインターバルを取らない
+        without_retry = 0
 
         while message_id:
-            if message_id in processed:
-                print('Message navigation loop detected at id {}.'.format(message_id))
+            try:
+                if message_id in processed:
+                    print('Message navigation loop detected at id {}.'.format(message_id))
+                    break
+                processed.add(message_id)
+
+                filename = os.path.join(self._config.output_path['base'], '{}.html'.format(message_id))
+                if os.path.exists(filename):
+                    with open(filename, 'r', encoding='utf-8') as file:
+                        message_page = MessagePage()
+                        message_page.append(file.read())
+                    source = 'local'
+                else:
+                    time.sleep(interval)
+                    if interval < self.INTERVAL_SHORT:
+                        interval = self.INTERVAL_LONG
+
+                    retry_count = self._web.total_retries
+                    message_page = MessagePage.fetch_from_web(message_id)
+                    source = 'remote'
+
+                    if self._web.total_retries == retry_count:
+                        without_retry += 1
+                    else:
+                        without_retry = 0
+
+                    if interval != self.INTERVAL_SHORT and without_retry > self.INTERVAL_CHANGE_TIMING:
+                        print('Interval changes to {} sec.'.format(self.INTERVAL_SHORT))
+                        interval = self.INTERVAL_SHORT
+                    if interval != self.INTERVAL_LONG and without_retry <= self.INTERVAL_CHANGE_TIMING:
+                        print('Interval changes to {} sec.'.format(self.INTERVAL_LONG))
+                        interval = self.INTERVAL_LONG
+
+                self._save_page(message_page, filename)
+
+                print('message id {} processed. ({})'.format(message_id, source))
+                count += 1
+                message_id = message_page.prev_message_id
+            except KeyboardInterrupt:
+                print('abort loop.')
                 break
-            processed.add(message_id)
-
-            filename = os.path.join(self._config.output_path['base'], '{}.html'.format(message_id))
-            if os.path.exists(filename):
-                with open(filename, 'r', encoding='utf-8') as file:
-                    message_page = MessagePage()
-                    message_page.append(file.read())
-                source = 'local'
-            else:
-                message_page = MessagePage.fetch_from_web(message_id)
-                source = 'remote'
-                time.sleep(self.INTERVAL)
-
-            self._save_page(message_page, filename)
-
-            print('message id {} processed. ({})'.format(message_id, source))
-            count += 1
-            message_id = message_page.prev_message_id
 
         return count
 
