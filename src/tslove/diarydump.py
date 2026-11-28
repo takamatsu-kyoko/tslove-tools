@@ -1,6 +1,8 @@
 """T's LOVEの日記を一括してダウンロードするプログラム"""
 
 import argparse
+import datetime
+import json
 import os
 import re
 import sys
@@ -49,6 +51,7 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
     def __init__(self) -> None:
         super().__init__()
         self._config = self._setup_config()
+        self._page_info: dict = {}
 
     @staticmethod
     def _setup_config() -> Config:
@@ -147,6 +150,35 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         with open(file_name, 'w', encoding='utf-8') as file:
             file.write(soup.prettify(formatter='html'))
 
+    def _load_page_info(self) -> None:
+        """日記情報ファイルを読み込みます"""
+        page_info_path = os.path.join(self._config.output_path['tools'], 'page_info.json')
+
+        def convert_datetime(dct):
+            if 'date' in dct:
+                dct['date'] = datetime.datetime.strptime(dct['date'], '%Y-%m-%d %H:%M:%S')
+            return dct
+
+        if os.path.exists(page_info_path):
+            try:
+                with open(page_info_path, 'r', encoding='utf-8') as file:
+                    self._page_info = json.load(file, object_hook=convert_datetime)
+            except OSError as err:
+                print('Can not load page info {}. {}'.format(page_info_path, err))
+                raise err
+        else:
+            self._page_info = {}
+
+    def _save_page_info(self) -> None:
+        """日記情報ファイルを保存します"""
+        page_info_path = os.path.join(self._config.output_path['tools'], 'page_info.json')
+        try:
+            with open(page_info_path, 'w', encoding='utf-8') as file:
+                json.dump(self._page_info, file, ensure_ascii=False, indent=2, default=str)
+        except OSError as err:
+            print('Can not save page info {}. {}'.format(page_info_path, err))
+            raise err
+
     def _dump_diary(self, diary_id: str, file_name: str) -> dict:
         """日記をダンプします
 
@@ -183,28 +215,14 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
             anchor.attrs.pop('rel', None)
             anchor.attrs.pop('target', None)
 
-    def run(self) -> int:
-        """アプリケーション処理本体
+    def _dump_all(self) -> None:
+        """日記情報を読み込み、対象の日記を巡回して保存します"""
 
-        :return: 正常終了時 0
-        """
-        print('dumpdiary copyright (c) 2018\n')
+        print('Load page_info file', end='.....', flush=True)
+        self._load_page_info()
+        print('done.')
 
-        if not self._login():
-            print('\nLogin failed.')
-            return 1
-
-        print('\nLogin success.')
         try:
-            print('Prepare directories', end='.....', flush=True)
-            self._prepare_directories()
-            print('done.')
-            print('Dump stylesheet', end='.....', flush=True)
-            self._dump_stylesheet()
-            print('done.')
-            print('Load page_info file', end='.....', flush=True)
-            self._load_page_info()
-            print('done.')
             print('Check first diary id ', end='.....', flush=True)
             if self._config.diary_id_from:
                 diary_id = self._config.diary_id_from
@@ -212,7 +230,8 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
                 diary_id = self._check_first_diary_id()
             print('{}\n'.format(diary_id))
         except (WebAccessError, OSError, ValueError):
-            return 1
+            print('Can not get first diary id.')
+            raise
 
         interval = 0  # 初回のダンプではインターバルを取らない
         without_retry = 0
@@ -236,7 +255,7 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
                                 diary_page.append(file.read())
                         except OSError as err:
                             print('Processing diary id {} failed. (local) {}'.format(diary_id, err))
-                            return 1
+                            raise
 
                         page_info = {
                             'title': diary_page.title,
@@ -258,7 +277,7 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
                         page_info = self._dump_diary(diary_id, file_name)
                     except (WebAccessError, OSError) as err:
                         print('Processing diary id {} failed. {}'.format(diary_id, err.__cause__))
-                        return 1
+                        raise
 
                     dump_process[source] += 1
 
@@ -300,9 +319,32 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
             self._output_index()
         except OSError as err:
             print('Can not save index file. {}'.format(err))
-            return 1
+            raise
 
         print('done. Total {} diaries.'.format(sum(dump_process.values())))
+
+    def run(self) -> int:
+        """アプリケーション処理本体
+
+        :return: 正常終了時 0
+        """
+        print('dumpdiary copyright (c) 2018\n')
+
+        if not self._login():
+            print('\nLogin failed.')
+            return 1
+
+        print('\nLogin success.')
+        try:
+            print('Prepare directories', end='.....', flush=True)
+            self._prepare_directories()
+            print('done.')
+            print('Dump stylesheet', end='.....', flush=True)
+            self._dump_stylesheet()
+            print('done.')
+            self._dump_all()
+        except (WebAccessError, OSError, ValueError):
+            return 1
 
         return 0
 
