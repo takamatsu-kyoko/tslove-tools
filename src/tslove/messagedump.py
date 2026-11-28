@@ -10,8 +10,9 @@ from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup  # type: ignore
 
-from tslove.core.page import Page
 from tslove.core.exception import WebAccessError
+from tslove.core.message import MessagePage
+from tslove.core.page import Page
 from tslove.dumpapp import DumpApp
 
 
@@ -36,7 +37,6 @@ class MessageDumpApp(DumpApp):
 
     INTERVAL = 10
     LIST_ACTION = 'page_h_message_box'
-    MESSAGE_ACTION = 'page_h_message'
     MESSAGE_ID_KEY = 'target_c_message_id'
 
     def __init__(self) -> None:
@@ -66,40 +66,26 @@ class MessageDumpApp(DumpApp):
     @classmethod
     def _message_href(cls, href: str) -> bool:
         query = cls._query(href)
-        return query.get('a') == cls.MESSAGE_ACTION and cls.MESSAGE_ID_KEY in query
+        return query.get('a') == MessagePage.MESSAGE_ACTION and cls.MESSAGE_ID_KEY in query
 
-    def _first_message_params(self) -> dict:
-        """受信箱から最新メッセージの詳細パラメータを取得します"""
+    def _first_message_id(self) -> str:
+        """受信箱から最新メッセージIDを取得します"""
         page = Page.fetch_from_web(self.LIST_ACTION, param={'box': 'inbox'})
         soup = BeautifulSoup(page[0], 'html.parser')
         for link in soup.find_all('a', href=True):
             href = link['href']
             if self._message_href(href):
-                params = self._query(href)
-                params.pop('a')
-                return params
+                return self._query(href)[self.MESSAGE_ID_KEY]
         raise ValueError('Message link not found in inbox.')
-
-    def _previous_message_params(self, soup: BeautifulSoup) -> Optional[dict]:
-        """メッセージ詳細の「前を表示」リンクを取得します"""
-        navigation = soup.find('div', class_='prevNextLinkLine')
-        if navigation:
-            previous = navigation.find('p', class_='prev')
-            if previous and previous.a and self._message_href(previous.a.get('href', '')):
-                params = self._query(previous.a['href'])
-                params.pop('a')
-                return params
-        return None
 
     def _dump_all(self) -> int:
         """最新メッセージから「前を表示」リンクをたどって保存します"""
         os.makedirs(self._config.output_path['base'], exist_ok=True)
-        params: Optional[dict] = self._first_message_params()
+        message_id: Optional[str] = self._first_message_id()
         processed = set()
         count = 0
 
-        while params:
-            message_id = params[self.MESSAGE_ID_KEY]
+        while message_id:
             if message_id in processed:
                 print('Message navigation loop detected at id {}.'.format(message_id))
                 break
@@ -108,20 +94,19 @@ class MessageDumpApp(DumpApp):
             filename = os.path.join(self._config.output_path['base'], '{}.html'.format(message_id))
             if os.path.exists(filename):
                 with open(filename, 'r', encoding='utf-8') as file:
-                    soup = BeautifulSoup(file.read(), 'html.parser')
+                    message_page = MessagePage()
+                    message_page.append(file.read())
                 source = 'local'
             else:
-                page = Page.fetch_from_web(self.MESSAGE_ACTION, param=params)
-                soup = BeautifulSoup(page[0], 'html.parser')
+                message_page = MessagePage.fetch_from_web(message_id)
                 with open(filename, 'w', encoding='utf-8') as file:
-                    file.write(soup.prettify(formatter='html'))
+                    file.write(BeautifulSoup(message_page[0], 'html.parser').prettify(formatter='html'))
                 source = 'remote'
                 time.sleep(self.INTERVAL)
 
-            previous = self._previous_message_params(soup)
             print('message id {} processed. ({})'.format(message_id, source))
             count += 1
-            params = previous
+            message_id = message_page.prev_message_id
 
         return count
 
