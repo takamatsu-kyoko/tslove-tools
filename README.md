@@ -6,7 +6,8 @@
 
 T's Love 用に作られたツール群です。以下のツールがあります。
 
-- [diarydump](doc/diarydump.md): T's LOVEの日記を一括してダウンロードします
+- diarydump: T's LOVEの日記を一括してダウンロードします ([ドキュメント](doc/diarydump.md))
+- messagedump: T's LOVEのメッセージを一括してダウンロードします ([ドキュメント](doc/messagedump.md))
 
 各ツールの説明はリンク先の内容を確認してください。
 
