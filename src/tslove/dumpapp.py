@@ -3,6 +3,7 @@
 import getpass
 import os
 import re
+import sys
 from typing import Any, List, Set, Tuple
 
 from bs4 import BeautifulSoup  # type: ignore
@@ -41,7 +42,10 @@ class DumpApp:  # pylint: disable=R0903
             print('Enter username and password')
             username = input('user: ')
             if not self._config.echo_password:
-                password = getpass.getpass(prompt='pass: ')
+                if sys.version_info >= (3, 14):
+                    password = getpass.getpass(prompt='pass: ', echo_char='*')
+                else:
+                    password = getpass.getpass(prompt='pass: ')
             else:
                 password = input('pass: ')
 
