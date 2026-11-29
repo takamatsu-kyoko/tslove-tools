@@ -23,46 +23,69 @@ dump フォルダーはコマンドを実行した場所に作成されます。
 
 ダウンロード先や取得する日記の範囲はコマンドラインから指定できます。
 
-```
-usage: diarydump [-h] [-f <id>] [-t <id>] [-o <PATH>] [--php-session-id]
+ダウンロード済みの既存の日記ファイルを再ダウンロードして上書きするには `--overwrite-html`、スタイルシートを再ダウンロードして上書きするには `--overwrite-stylesheet` を指定します。どちらも既存の画像ファイルは上書きしません。スタイルシートが参照する不足画像を取得する場合は `--overwrite-stylesheet` を指定してください。
 
-optional arguments:
-  -h, --help            show this help message and exit
-  -f <id>, --from <id>  diary_id to start
-  -t <id>, --to <id>    diary_id to end
-  -o <PATH>, --output <PATH>
-                        destination to dump. (default ./dump)
-  --php-session-id      for debug
 ```
+usage: diarydump [-h] [-f <id>] [-t <id>] [-o <PATH>] [--overwrite-html] [--overwrite-stylesheet]
+
+options:
+  -h, --help             show this help message and exit
+  -f, --from <id>        diary_id to start
+  -t, --to <id>          diary_id to end
+  -o, --output <PATH>    destination to dump. (default ./dump)
+  --overwrite-html       download and replace existing diary HTML
+  --overwrite-stylesheet download and replace existing stylesheet
+```
+
+- `-f`, `--from`: 保存を開始する diary_id
+- `-t`, `--to`: 保存を終了する diary_id
+- `-o`, `--output`: 保存先（既定値 `./dump`）
+- `--overwrite-html`: 既存の日記ファイルを再取得して更新
+- `--overwrite-stylesheet`: 既存のスタイルシートを再取得して更新し、CSSが参照する不足画像を取得
 
 何も指定せずに実行した場合は以下のような画面になります。dumpフォルダにすべての日記がダウンロードされます。
 
 ```
-diarydump
+> diarydump
+dumpdiary copyright (c) 2018
+
 Enter username and password
 user: <ここでユーザ名を入力します>
 pass: <ここでパスワードを入力します>
-diary id 2664309 (日記をバックアップするプログラム) processed.
-diary id 2653068 (普段着) processed.
-diary id 2651906 (化粧品の代謝) processed.
+
+Login success.
+Prepare directories.....done.
+Dump stylesheet.....done.
+Load page_info file.....done.
+Check first diary id .....3073354
+
+diary id 3073354 (2026-10-30:「version 0.4.5 をリリースしました」) processed.
   : (中略)
-diary id 1485356 (お気に入り) processed.
-diary id 1481965 (コミュニティ) processed.
-diary id 1479413 (OwLへ行きました。そして、T'sに参加出来ました。) processed.
-done.
+diary id 1485356 (2014-05-23:お気に入り) processed.
+diary id 1481965 (2014-05-18:コミュニティ) processed.
+done. Total <処理した日記の総数> diaries.
 ```
 
 diary_id 2653068 から 2649753 の日記をダウンロードするには以下のように実行します。
 
 ```
-diarydump -f 2653068 -t 2649753
+> diarydump -f 2653068 -t 2649753
+dumpdiary copyright (c) 2018
+
 Enter username and password
 user: <ここでユーザ名を入力します>
 pass: <ここでパスワードを入力します>
-diary id 2653068 (普段着) processed.
-diary id 2651906 (化粧品の代謝) processed.
-diary id 2649753 (メイクをしない高松 響子 がいる) processed.
-done.
+
+Login success.
+Prepare directories.....done.
+Dump stylesheet.....done.
+Load page_info file.....done.
+Check first diary id .....2653068
+
+diary id 2653068 (2020-04-16:普段着) processed.
+diary id 2651906 (2020-04-13:化粧品の代謝) processed.
+diary id 2649753 (2020-04-08:メイクをしない高松 響子 がいる) processed.
+done. Total 3 diaries.
 ```
 
 ## Restriction

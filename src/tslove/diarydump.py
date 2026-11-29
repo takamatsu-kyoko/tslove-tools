@@ -1,15 +1,16 @@
 """T's LOVEの日記を一括してダウンロードするプログラム"""
 
 import argparse
+import datetime
+import json
 import os
 import re
 import sys
 import time
 from dataclasses import dataclass
-from typing import Optional, TypedDict, Set, List, Tuple
+from typing import Optional, TypedDict
 
 from bs4 import BeautifulSoup  # type: ignore
-from PIL import Image  # type: ignore
 
 from tslove.core.page import Page
 from tslove.core.diary import DiaryPage
@@ -36,6 +37,8 @@ class Config:
     output_path: OutputPath
     echo_password: bool
     show_session_id: bool
+    overwrite_html: bool
+    overwrite_stylesheet: bool
     php_session_id: Optional[str] = None
 
 
@@ -45,12 +48,12 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
     INTERVAL_SHORT = 10
     INTERVAL_LONG = 20
     INTERVAL_CHANGE_TIMING = 5
-
     DIARY_ID_PATTERN = re.compile(r'\./\?m=pc&a=page_fh_diary&target_c_diary_id=(?P<id>[0-9]+)')
 
     def __init__(self) -> None:
         super().__init__()
         self._config = self._setup_config()
+        self._page_info: dict = {}
 
     @staticmethod
     def _setup_config() -> Config:
@@ -66,6 +69,8 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         )
         parser.add_argument('--echo-password', help='display password on screen(DANGER)', action='store_true')
         parser.add_argument('--show-session-id', help='for debug', action='store_true')
+        parser.add_argument('--overwrite-html', help='download and replace existing diary HTML', action='store_true')
+        parser.add_argument('--overwrite-stylesheet', help='download and replace existing stylesheet', action='store_true')
         args = parser.parse_args()
 
         diary_id_from, diary_id_to = vars(args)['from'], args.to  # from is keyword
@@ -76,6 +81,8 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         config = Config(
             echo_password=args.echo_password,
             show_session_id=args.show_session_id,
+            overwrite_html=args.overwrite_html,
+            overwrite_stylesheet=args.overwrite_stylesheet,
             diary_id_from=str(diary_id_from) if diary_id_from else None,
             diary_id_to=str(diary_id_to) if diary_id_to else None,
             output_path={
@@ -93,15 +100,15 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         """最初にダウンロードする日記を取得します
 
         :return: diary_id or None
-        :raises: WebAccessError プロフィールページの取得に失敗した場合
+        :raises: WebAccessError 日記一覧ページの取得に失敗した場合
         :raises: ValueError diary_idの取得に失敗した場合
         """
         try:
-            profile_page = BeautifulSoup(Page.fetch_from_web('page_h_prof')[0], 'html.parser')
-            diary_list = profile_page.find('ul', class_='articleList')
-            result = DiaryDumpApp.DIARY_ID_PATTERN.match(diary_list.a['href'])
-            if result:
-                return result.group('id')
+            diary_list_page = BeautifulSoup(Page.fetch_from_web('page_fh_diary_list')[0], 'html.parser')
+            for link in diary_list_page.find_all('a', href=True):
+                result = DiaryDumpApp.DIARY_ID_PATTERN.match(link['href'])
+                if result:
+                    return result.group('id')
         except WebAccessError as err:
             print('Can not get first diary id. {}'.format(err))
             raise err
@@ -149,6 +156,35 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         with open(file_name, 'w', encoding='utf-8') as file:
             file.write(soup.prettify(formatter='html'))
 
+    def _load_page_info(self) -> None:
+        """日記情報ファイルを読み込みます"""
+        page_info_path = os.path.join(self._config.output_path['tools'], 'page_info.json')
+
+        def convert_datetime(dct):
+            if 'date' in dct:
+                dct['date'] = datetime.datetime.strptime(dct['date'], '%Y-%m-%d %H:%M:%S')
+            return dct
+
+        if os.path.exists(page_info_path):
+            try:
+                with open(page_info_path, 'r', encoding='utf-8') as file:
+                    self._page_info = json.load(file, object_hook=convert_datetime)
+            except OSError as err:
+                print('Can not load page info {}. {}'.format(page_info_path, err))
+                raise err
+        else:
+            self._page_info = {}
+
+    def _save_page_info(self) -> None:
+        """日記情報ファイルを保存します"""
+        page_info_path = os.path.join(self._config.output_path['tools'], 'page_info.json')
+        try:
+            with open(page_info_path, 'w', encoding='utf-8') as file:
+                json.dump(self._page_info, file, ensure_ascii=False, indent=2, default=str)
+        except OSError as err:
+            print('Can not save page info {}. {}'.format(page_info_path, err))
+            raise err
+
     def _dump_diary(self, diary_id: str, file_name: str) -> dict:
         """日記をダンプします
 
@@ -159,25 +195,7 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         :rises: OSError ファイルの書き込みに失敗した場合
         """
         diary_page = DiaryPage.fetch_from_web(diary_id)
-
-        for src, dst in self.__create_diary_image_path_list(diary_page.image_paths):
-            try:
-                self._dump_image(src, dst)
-            except (WebAccessError, OSError, ValueError) as err:
-                print('Can not dump image {} -> {}. {}'.format(src, dst, err))
-                continue
-
-        script_paths = diary_page.script_paths
-        self._fetch_scripts(script_paths)
-
-        soup = BeautifulSoup(diary_page[0], 'html.parser')
-
-        self.__remove_script(soup)
-        self.__remove_form_items(soup)
-        self.__fix_link(soup)
-
-        with open(file_name, 'w', encoding='utf-8') as file:
-            file.write(soup.prettify(formatter='html'))
+        self._save_page(diary_page, file_name)
 
         page_info = {
             'title': diary_page.title,
@@ -188,155 +206,29 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
 
         return page_info
 
-    def __create_diary_image_path_list(self, src_paths: Set[str]) -> List[Tuple[str, str]]:
-        """画像の取得元・保存先のリストを作成します
+    def _fix_app_links(self, soup: BeautifulSoup) -> None:
+        """日記リストと日記詳細へのリンクをローカルに合わせます"""
+        diary_list_links = soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=page_fh_diary_list.*'))
+        for anchor in diary_list_links:
+            anchor['href'] = './index.html'
+            anchor.attrs.pop('rel', None)
+            anchor.attrs.pop('target', None)
 
-        :params src_paths: 画像の取得元の集合
-        :return: 画像の取得元・保存先のタプルのリスト
-        """
-        output_path = self._config.output_path['image']
+        diary_links = soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=page_fh_diary&.*'))
+        for anchor in diary_links:
+            result = self.DIARY_ID_PATTERN.match(anchor['href'])
+            anchor['href'] = './{}.html'.format(result.group('id')) if result else '#'
+            anchor.attrs.pop('rel', None)
+            anchor.attrs.pop('target', None)
 
-        path_list = []
-        for src_path in src_paths:
-            if '://' in src_path:
-                continue
+    def _dump_all(self) -> None:
+        """日記情報を読み込み、対象の日記を巡回して保存します"""
 
-            dst_path = os.path.join(output_path, self._find_filename_from_src_path(src_path))
-            path_list.append((src_path, dst_path))
+        print('Load page_info file', end='.....', flush=True)
+        self._load_page_info()
+        print('done.')
 
-        return path_list
-
-    @staticmethod
-    def __remove_script(soup: BeautifulSoup) -> None:
-        """ページからスクリプトを除去します
-
-        :param soup: ページ
-        """
-        script_tags = soup.find_all('script')
-        for script_tag in script_tags:
-            if script_tag.has_attr('src'):
-                src = script_tag['src']
-                if (
-                    src.startswith('./js/prototype.js')
-                    or src.startswith('./js/Selection.js')
-                    or src.startswith('https://www.googletagmanager.com/')
-                    or src == './js/comment.js'
-                ):
-                    script_tag.decompose()
-            else:
-                if 'url2cmd' not in script_tag.string:
-                    script_tag.decompose()
-
-        a_tags_with_script = soup.find_all('a', onclick=True)
-        for a_tag in a_tags_with_script:
-            a_tag.decompose()
-
-    @staticmethod
-    def __remove_form_items(soup):
-        """ページからフォームアイテムを除去します"""
-        div_tag = soup.find('div', id='commentForm')
-        if div_tag:
-            div_tag.decompose()
-
-        div_tags = soup.find_all('div', class_='operation')
-        for div_tag in div_tags:
-            div_tag.decompose()
-
-        form_tag = soup.find('form')
-        if form_tag:
-            form_tag.unwrap()
-
-        input_tags = soup.find_all('input')
-        for input_tag in input_tags:
-            input_tag.decompose()
-
-    def __fix_link(self, soup: BeautifulSoup) -> None:
-        """ページのリンクを修正します
-
-        :param soup: ページ
-        """
-        link_tag = soup.find('link', rel='stylesheet')
-        if link_tag:
-            link_tag['href'] = './stylesheet/tslove.css'
-
-        a_tags_to_diary_list = soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=page_fh_diary_list.*'))
-        for a_tag_to_diary_list in a_tags_to_diary_list:
-            a_tag_to_diary_list['href'] = './index.html'
-            del a_tag_to_diary_list['rel']
-            del a_tag_to_diary_list['target']
-
-        a_tags_to_dialy = soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=page_fh_diary.*'))
-        for a_tag_to_dialy in a_tags_to_dialy:
-            result = DiaryDumpApp.DIARY_ID_PATTERN.match(a_tag_to_dialy['href'])
-            if result:
-                diary_id = result.group('id')
-                a_tag_to_dialy['href'] = './{}.html'.format(diary_id)
-            else:
-                a_tag_to_dialy['href'] = '#'
-            del a_tag_to_dialy['rel']
-            del a_tag_to_dialy['target']
-
-        a_tags_to_top = soup.find_all('a', href='./')
-        for a_tag_to_top in a_tags_to_top:
-            a_tag_to_top['href'] = './index.html'
-            del a_tag_to_top['rel']
-            del a_tag_to_top['target']
-
-        a_tags_to_action = soup.find_all('a', href=re.compile(r'^(\./)?\?m=pc&a=.+'))
-        for a_tag_to_action in a_tags_to_action:
-            a_tag_to_action['href'] = '#'
-            del a_tag_to_action['rel']
-            del a_tag_to_action['target']
-
-        a_tags_to_img = soup.find_all('a', href=re.compile(r'^(\./)?img.php.+'))
-        for a_tag_to_img in a_tags_to_img:
-            a_tag_to_img['href'] = './images/' + self._find_filename_from_src_path(a_tag_to_img['href'])
-
-        img_tags = soup.find_all('img')
-        for img_tag in img_tags:
-            path = os.path.join('./images/', self._find_filename_from_src_path(img_tag['src']))
-            if 'w=120&h=120' in img_tag['src']:
-                target_file = os.path.join(self._config.output_path['base'], path)
-
-                if os.path.exists(target_file):
-                    image = Image.open(target_file)
-                    if image.size[0] == image.size[1]:
-                        img_tag['width'] = 120
-                        img_tag['height'] = 120
-                    elif image.size[0] > image.size[1]:
-                        img_tag['width'] = 120
-                    else:
-                        img_tag['height'] = 120
-                else:
-                    img_tag['width'] = 120
-                    img_tag['height'] = 120
-            img_tag['src'] = path
-
-        for script_tag in soup.find_all('script', src=True):
-            script_tag['src'] = 'scripts/' + os.path.basename(script_tag['src'])
-
-    def run(self) -> int:
-        """アプリケーション処理本体
-
-        :return: 正常終了時 0
-        """
-        print('dumpdiary copyright (c) 2018\n')
-
-        if not self._login():
-            print('\nLogin failed.')
-            return 1
-
-        print('\nLogin success.')
         try:
-            print('Prepare directories', end='.....', flush=True)
-            self._prepare_directories()
-            print('done.')
-            print('Dump stylesheet', end='.....', flush=True)
-            self._dump_stylesheet()
-            print('done.')
-            print('Load page_info file', end='.....', flush=True)
-            self._load_page_info()
-            print('done.')
             print('Check first diary id ', end='.....', flush=True)
             if self._config.diary_id_from:
                 diary_id = self._config.diary_id_from
@@ -344,7 +236,8 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
                 diary_id = self._check_first_diary_id()
             print('{}\n'.format(diary_id))
         except (WebAccessError, OSError, ValueError):
-            return 1
+            print('Can not get first diary id.')
+            raise
 
         interval = 0  # 初回のダンプではインターバルを取らない
         without_retry = 0
@@ -354,7 +247,7 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         while diary_id:
             try:  # KeyBoardinterrupt
                 file_name = os.path.join(self._config.output_path['base'], '{}.html'.format(diary_id))
-                if os.path.exists(file_name):
+                if os.path.exists(file_name) and not self._config.overwrite_html:
                     if diary_id in self._page_info:
                         source = 'page_info'
                         page_info = self._page_info[diary_id]
@@ -368,7 +261,7 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
                                 diary_page.append(file.read())
                         except OSError as err:
                             print('Processing diary id {} failed. (local) {}'.format(diary_id, err))
-                            return 1
+                            raise
 
                         page_info = {
                             'title': diary_page.title,
@@ -390,7 +283,7 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
                         page_info = self._dump_diary(diary_id, file_name)
                     except (WebAccessError, OSError) as err:
                         print('Processing diary id {} failed. {}'.format(diary_id, err.__cause__))
-                        return 1
+                        raise
 
                     dump_process[source] += 1
 
@@ -432,9 +325,32 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
             self._output_index()
         except OSError as err:
             print('Can not save index file. {}'.format(err))
-            return 1
+            raise
 
         print('done. Total {} diaries.'.format(sum(dump_process.values())))
+
+    def run(self) -> int:
+        """アプリケーション処理本体
+
+        :return: 正常終了時 0
+        """
+        print('dumpdiary copyright (c) 2018\n')
+
+        if not self._login():
+            print('\nLogin failed.')
+            return 1
+
+        print('\nLogin success.')
+        try:
+            print('Prepare directories', end='.....', flush=True)
+            self._prepare_directories()
+            print('done.')
+            print('Dump stylesheet', end='.....', flush=True)
+            self._dump_stylesheet()
+            print('done.')
+            self._dump_all()
+        except (WebAccessError, OSError, ValueError):
+            return 1
 
         return 0
 
