@@ -141,6 +141,64 @@ class MessageDumpApp(DumpApp):
             print('Can not save message info {}. {}'.format(message_info_path, err))
             raise
 
+    def _output_index(self) -> None:
+        """インデックスファイルを出力します"""
+        template = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <title>Index of messages</title>
+        <meta charset="utf-8"/>
+        </head>
+        <body>
+        <h1>Index of messages</h1>
+        <ul>
+        <li><a href="#inbox">inbox</a></li>
+        <li><a href="#outbox">outbox</a></li>
+        </ul>
+        <h2>Inbox</h2>
+        <table id="inbox">
+        <tr><th>Date</th><th>Subject</th><th>Sender</th></tr>
+        </table>
+        <h2>Outbox</h2>
+        <table id="outbox">
+        <tr><th>Date</th><th>Subject</th><th>Recipient</th></tr>
+        </table>
+        </body>
+        </html>
+        """
+
+        soup = BeautifulSoup(template, 'html.parser')
+        for message_id in sorted(self._message_info.keys(), key=int, reverse=True):
+            message_info = self._message_info[message_id]
+            table = soup.find('table', id=message_info['box'])
+            if not table:
+                continue
+
+            row = soup.new_tag('tr')
+            date_cell = soup.new_tag('td')
+            date_cell.string = message_info['date'].strftime('%Y年%m月%d日%H:%M')
+            row.append(date_cell)
+
+            subject_cell = soup.new_tag('td')
+            subject_link = soup.new_tag('a', href='./{}.html'.format(message_info['message_id']))
+            subject_link.string = message_info['subject']
+            subject_cell.append(subject_link)
+            row.append(subject_cell)
+
+            member_cell = soup.new_tag('td')
+            member_cell.string = message_info['member_name']
+            row.append(member_cell)
+            table.append(row)
+
+        file_name = os.path.join(self._config.output_path['base'], 'index.html')
+        try:
+            with open(file_name, 'w', encoding='utf-8') as file:
+                file.write(soup.prettify(formatter='html'))
+        except OSError as err:
+            print('Can not save index file {}. {}'.format(file_name, err))
+            raise
+
     @staticmethod
     def _get_message_info(message_page: MessagePage, box: str, message_id: str) -> dict:
         """メッセージページから保存用の情報を生成します"""
@@ -229,6 +287,7 @@ class MessageDumpApp(DumpApp):
             self._save_message_info()
         except OSError:
             pass
+        self._output_index()
         print('done. Total {} messages.'.format(len(processed)))
 
     def run(self) -> int:
