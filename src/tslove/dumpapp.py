@@ -247,7 +247,7 @@ class DumpApp:  # pylint: disable=R0903
         assert hasattr(self._config, 'output_path')
 
         file_name = os.path.join(self._config.output_path['stylesheet'], 'tslove.css')
-        if os.path.exists(file_name):
+        if os.path.exists(file_name) and not self._config.overwrite_stylesheet:
             return
 
         try:

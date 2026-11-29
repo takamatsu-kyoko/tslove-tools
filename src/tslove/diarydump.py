@@ -37,6 +37,8 @@ class Config:
     output_path: OutputPath
     echo_password: bool
     show_session_id: bool
+    overwrite_html: bool
+    overwrite_stylesheet: bool
     php_session_id: Optional[str] = None
 
 
@@ -67,6 +69,8 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         )
         parser.add_argument('--echo-password', help='display password on screen(DANGER)', action='store_true')
         parser.add_argument('--show-session-id', help='for debug', action='store_true')
+        parser.add_argument('--overwrite-html', help='download and replace existing diary HTML', action='store_true')
+        parser.add_argument('--overwrite-stylesheet', help='download and replace existing stylesheet', action='store_true')
         args = parser.parse_args()
 
         diary_id_from, diary_id_to = vars(args)['from'], args.to  # from is keyword
@@ -77,6 +81,8 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         config = Config(
             echo_password=args.echo_password,
             show_session_id=args.show_session_id,
+            overwrite_html=args.overwrite_html,
+            overwrite_stylesheet=args.overwrite_stylesheet,
             diary_id_from=str(diary_id_from) if diary_id_from else None,
             diary_id_to=str(diary_id_to) if diary_id_to else None,
             output_path={
@@ -241,7 +247,7 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         while diary_id:
             try:  # KeyBoardinterrupt
                 file_name = os.path.join(self._config.output_path['base'], '{}.html'.format(diary_id))
-                if os.path.exists(file_name):
+                if os.path.exists(file_name) and not self._config.overwrite_html:
                     if diary_id in self._page_info:
                         source = 'page_info'
                         page_info = self._page_info[diary_id]

@@ -36,6 +36,8 @@ class Config:
     output_path: OutputPath
     echo_password: bool
     show_session_id: bool
+    overwrite_html: bool
+    overwrite_stylesheet: bool
     php_session_id: Optional[str] = None
 
 
@@ -62,6 +64,8 @@ class MessageDumpApp(DumpApp):
         )
         parser.add_argument('--echo-password', help='display password on screen(DANGER)', action='store_true')
         parser.add_argument('--show-session-id', help='for debug', action='store_true')
+        parser.add_argument('--overwrite-html', help='download and replace existing message HTML', action='store_true')
+        parser.add_argument('--overwrite-stylesheet', help='download and replace existing stylesheet', action='store_true')
         args = parser.parse_args()
         base = os.path.join(args.output)
         return Config(
@@ -74,6 +78,8 @@ class MessageDumpApp(DumpApp):
             },
             echo_password=args.echo_password,
             show_session_id=args.show_session_id,
+            overwrite_html=args.overwrite_html,
+            overwrite_stylesheet=args.overwrite_stylesheet,
         )
 
     @staticmethod
@@ -231,7 +237,7 @@ class MessageDumpApp(DumpApp):
                         break
 
                     filename = os.path.join(self._config.output_path['base'], '{}.html'.format(message_id))
-                    if os.path.exists(filename):
+                    if os.path.exists(filename) and not self._config.overwrite_html:
                         if message_id in self._message_info:
                             message_info = self._message_info[message_id]
                             if message_info['box'] != box:
