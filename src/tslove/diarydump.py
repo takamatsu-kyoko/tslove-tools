@@ -94,15 +94,15 @@ class DiaryDumpApp(DumpApp):  # pylint: disable=R0903
         """最初にダウンロードする日記を取得します
 
         :return: diary_id or None
-        :raises: WebAccessError プロフィールページの取得に失敗した場合
+        :raises: WebAccessError 日記一覧ページの取得に失敗した場合
         :raises: ValueError diary_idの取得に失敗した場合
         """
         try:
-            profile_page = BeautifulSoup(Page.fetch_from_web('page_h_prof')[0], 'html.parser')
-            diary_list = profile_page.find('ul', class_='articleList')
-            result = DiaryDumpApp.DIARY_ID_PATTERN.match(diary_list.a['href'])
-            if result:
-                return result.group('id')
+            diary_list_page = BeautifulSoup(Page.fetch_from_web('page_fh_diary_list')[0], 'html.parser')
+            for link in diary_list_page.find_all('a', href=True):
+                result = DiaryDumpApp.DIARY_ID_PATTERN.match(link['href'])
+                if result:
+                    return result.group('id')
         except WebAccessError as err:
             print('Can not get first diary id. {}'.format(err))
             raise err
